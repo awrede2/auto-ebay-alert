@@ -21,7 +21,7 @@ RESEND_API_KEY     = os.environ["SENDGRID_API_KEY"]
 ALERT_FROM_EMAIL   = os.environ["ALERT_FROM_EMAIL"]
 ALERT_TO_EMAIL     = os.environ["ALERT_TO_EMAIL"]
 RUN_MODE           = os.environ.get("RUN_MODE", "specific")
-BOT_VERSION        = "2026-11-06-j"  # shown in the log so you can confirm what's deployed
+BOT_VERSION        = "2026-11-06-k"  # shown in the log so you can confirm what's deployed
 
 # ── Global settings ───────────────────────────────────────────────────────────
 DISCOUNT_THRESHOLD = 0.35
@@ -591,6 +591,24 @@ def send_alert(subject, body):
     else:
         log.error("Email failed: %s %s", resp.status_code, resp.text)
 
+def listing_age_text(item):
+    """How old the listing was when we found it, from eBay's creation date (or None)."""
+    raw = item.get("itemCreationDate") or item.get("itemOriginDate")
+    if not raw:
+        return None
+    try:
+        created = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    mins = max(0.0, (datetime.now(timezone.utc) - created).total_seconds() / 60)
+    if mins < 90:
+        return f"{mins:.0f} min ago"
+    if mins < 60 * 48:
+        return f"{mins / 60:.1f} hours ago"
+    return f"{mins / 1440:.1f} days ago"
+
 def verify_base_set(token, item_id, set_markers):
     """
     For listings whose TITLE names the card but not the set, check the seller's
@@ -633,11 +651,13 @@ def build_specific_alert(item, tier, alert_cfg, seller_note=None, listing_note=N
     url    = item.get("itemWebUrl", "")
     opts   = ", ".join(item.get("buyingOptions", []))
     seller = item.get("seller", {})
+    age = listing_age_text(item)
     prefix = "🔎 Possible mislisting — " if listing_note else ""
     subject = f"{prefix}eBay Alert [{tier['label']}] ${price} — {title[:50]}"
     body = (f"Alert: {tier['label']}\nSearch: {alert_cfg['keywords']}\n\n"
             f"{listing_note + chr(10) + chr(10) if listing_note else ''}"
             f"Title: {title}\nPrice: ${price}\nBuying options: {opts}\n"
+            f"{'Listed: ' + age + chr(10) if age else ''}"
             f"Seller: {seller.get('feedbackPercentage','?')}% "
             f"({seller.get('feedbackScore','?')} feedback)\n"
             f"{seller_note + chr(10) if seller_note else ''}\nView listing:\n{url}")
@@ -768,8 +788,9 @@ def run_specific(token, seen):
             matched += 1
             total += 1
             subject, body = build_specific_alert(item, tier, alert_cfg, seller_note, listing_note)
-            log.info("  MATCH [%s] $%s — %s", tier["label"],
-                     item.get("price", {}).get("value", "?"), title[:50])
+            log.info("  MATCH [%s] $%s (listed %s) — %s", tier["label"],
+                     item.get("price", {}).get("value", "?"),
+                     listing_age_text(item) or "age unknown", title[:50])
             send_alert(subject, body)
         log.info("  → %d new matches (%d with seller warning)", matched, warned)
         log.info("  → rejected: %s", ", ".join(f"{k}={v}" for k, v in rej.items()))
